@@ -1,0 +1,250 @@
+name: SSC Zero-Cost Batch Execution Loop
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      max_batch_size:
+        description: "Max tasks to claim in this run (hard-capped at 5)"
+        required: false
+        default: "3"
+      lease_seconds:
+        description: "Lease duration in seconds (30-300)"
+        required: false
+        default: "120"
+
+concurrency:
+  group: ssc-batch-execution-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  execute-batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    env:
+      DB_PATH: "data/ssc_execution.sqlite"
+      WORKER_ID: "gha-${{ github.run_id }}-${{ github.run_attempt }}"
+      MAX_BATCH_SIZE: ${{ inputs.max_batch_size || '3' }}
+      LEASE_SECONDS: ${{ inputs.lease_seconds || '120' }}
+      MAX_ATTEMPTS: "3"
+      MAX_PAYLOAD_BYTES: "65536"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify SQLite CLI and initialize schema if absent
+        run: |
+          set -euo pipefail
+          command -v sqlite3 >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y sqlite3; }
+          mkdir -p "$(dirname "$DB_PATH")"
+
+          if [ ! -f "$DB_PATH" ]; then
+            echo "Initializing SQLite database at $DB_PATH"
+            sqlite3 "$DB_PATH" < sql/01_schema.sql
+            sqlite3 "$DB_PATH" < sql/02_seed_roster_and_workspaces.sql
+          fi
+
+      - name: Run batch claim, execution, and completion loop
+        run: |
+          set -euo pipefail
+
+          BATCH_CAP=$(python3 - <<'PY'
+import os
+b = int(os.environ.get("MAX_BATCH_SIZE", "3"))
+print(max(1, min(b, 5)))
+PY
+)
+          LEASE_SEC=$(python3 - <<'PY'
+import os
+l = int(os.environ.get("LEASE_SECONDS", "120"))
+print(max(30, min(l, 300)))
+PY
+)
+          MAX_ATTEMPTS="${MAX_ATTEMPTS:-3}"
+          MAX_PAYLOAD_BYTES="${MAX_PAYLOAD_BYTES:-65536}"
+
+          CLAIMED_IDS=$(sqlite3 -separator $'\t' "$DB_PATH" <<SQL
+          PRAGMA foreign_keys = ON;
+          PRAGMA busy_timeout = 5000;
+          BEGIN IMMEDIATE;
+
+          CREATE TEMP TABLE IF NOT EXISTS temp_claimed (task_id TEXT PRIMARY KEY);
+          DELETE FROM temp_claimed;
+
+          INSERT INTO temp_claimed (task_id)
+          SELECT t.task_id
+          FROM execution_tasks t
+          WHERE t.attempts < ${MAX_ATTEMPTS}
+            AND (
+              t.status = 'queued'
+              OR (t.status = 'leased' AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            )
+          ORDER BY t.created_at ASC
+          LIMIT ${BATCH_CAP};
+
+          UPDATE execution_tasks
+          SET status = 'leased',
+              worker_id = '${WORKER_ID}',
+              lease_expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+${LEASE_SEC} seconds'),
+              attempts = attempts + 1,
+              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+          WHERE task_id IN (SELECT task_id FROM temp_claimed);
+
+          SELECT task_id FROM temp_claimed;
+          COMMIT;
+          SQL
+)
+
+          if [ -z "$CLAIMED_IDS" ]; then
+            echo "No claimable tasks found. Exiting cleanly."
+            exit 0
+          fi
+
+          while IFS= read -r TASK_ID; do
+            [ -n "$TASK_ID" ] || continue
+
+            ROW_JSON=$(sqlite3 -json "$DB_PATH" <<SQL
+            SELECT
+              t.task_id,
+              t.factory_id,
+              t.lane_id,
+              t.workspace_id,
+              t.assigned_role_id,
+              t.task_type,
+              t.payload_json,
+              t.attempts,
+              r.max_retries,
+              r.call_sign,
+              r.display_name,
+              w.name AS workspace_name
+            FROM execution_tasks t
+            JOIN agent_roles r ON r.role_id = t.assigned_role_id
+            JOIN workspaces w ON w.workspace_id = t.workspace_id
+            WHERE t.task_id = '${TASK_ID}' AND t.worker_id = '${WORKER_ID}';
+            SQL
+)
+
+            python3 - <<'PY' "$DB_PATH" "$WORKER_ID" "$ROW_JSON" "$MAX_ATTEMPTS" "$MAX_PAYLOAD_BYTES"
+import json, sqlite3, sys
+from datetime import datetime, timezone
+
+db_path, worker_id, row_json, max_attempts_s, max_payload_s = sys.argv[1:6]
+max_attempts = int(max_attempts_s)
+max_payload_bytes = int(max_payload_s)
+
+rows = json.loads(row_json or "[]")
+if not rows:
+    sys.exit(0)
+
+task = rows[0]
+task_id = task["task_id"]
+role_id = task["assigned_role_id"]
+attempts = int(task["attempts"])
+effective_cap = min(int(task.get("max_retries") or max_attempts), max_attempts)
+payload_str = task.get("payload_json") or "{}"
+now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+conn = sqlite3.connect(db_path, timeout=5.0)
+conn.execute("PRAGMA foreign_keys = ON;")
+
+try:
+    payload_bytes = len(payload_str.encode("utf-8"))
+    if payload_bytes > max_payload_bytes:
+        raise ValueError(f"Payload size {payload_bytes} exceeds {max_payload_bytes}B guard")
+    payload = json.loads(payload_str)
+    if not isinstance(payload, dict):
+        raise ValueError("payload_json must be a JSON object")
+
+    artifact_id = f"art-{task_id}-a{attempts}"
+    artifact_payload = {
+        "executed_by": f"{task['call_sign']} ({task['display_name']})",
+        "worker_id": worker_id,
+        "workspace": f"{task['workspace_id']} — {task['workspace_name']}",
+        "task_type": task["task_type"],
+        "attempt": attempts,
+        "guardrails": {
+            "cost_usd": 0,
+            "card_required": False,
+            "local_hardware_required": False,
+            "max_payload_bytes": max_payload_bytes,
+        },
+        "completed_at": now_iso,
+        "payload_keys": sorted(list(payload.keys())),
+    }
+    result_payload = {
+        "ok": True,
+        "executed_by": task["call_sign"],
+        "artifact_id": artifact_id,
+        "completed_at": now_iso,
+    }
+
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO execution_artifacts
+              (artifact_id, task_id, role_id, artifact_kind, content_text, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                artifact_id,
+                task_id,
+                role_id,
+                "report",
+                json.dumps(artifact_payload, indent=2),
+                now_iso,
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE execution_tasks
+            SET status = 'completed',
+                lease_expires_at = NULL,
+                result_json = ?,
+                updated_at = ?
+            WHERE task_id = ? AND worker_id = ?
+            """,
+            (json.dumps(result_payload), now_iso, task_id, worker_id),
+        )
+    print(f"COMPLETED {task_id} -> {artifact_id}")
+
+except Exception as exc:
+    next_status = "queued" if attempts < effective_cap else "failed"
+    err_payload = {
+        "ok": False,
+        "attempt": attempts,
+        "max_attempts": effective_cap,
+        "error": str(exc),
+        "recorded_at": now_iso,
+    }
+    with conn:
+        conn.execute(
+            """
+            UPDATE execution_tasks
+            SET status = ?,
+                lease_expires_at = NULL,
+                result_json = ?,
+                updated_at = ?
+            WHERE task_id = ? AND worker_id = ?
+            """,
+            (next_status, json.dumps(err_payload), now_iso, task_id, worker_id),
+        )
+    print(f"HANDLED ERROR on {task_id} -> status={next_status}: {exc}")
+finally:
+    conn.close()
+PY
+          done <<< "$CLAIMED_IDS"
+
+      - name: Print post-batch queue summary
+        run: |
+          sqlite3 -header -column "$DB_PATH" <<'SQL'
+          SELECT status, COUNT(*) AS task_count
+          FROM execution_tasks
+          GROUP BY status
+          ORDER BY status;
+          SQL

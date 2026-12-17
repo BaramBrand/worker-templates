@@ -1,0 +1,116 @@
+PRAGMA foreign_keys = ON;
+
+INSERT OR IGNORE INTO factories (factory_id, name, tier, status) VALUES
+  ('fac-canon-1', 'Canonical Factory Core', 'canonical', 'active'),
+  ('fac-exp-2', 'Six-Factory Expansion Fleet', 'expansion', 'active'),
+  ('fac-lab-3', 'AI Enterprise R&D Lab', 'lab', 'active');
+
+INSERT OR IGNORE INTO factory_lanes (lane_id, factory_id, lane_code, name, concurrency_limit) VALUES
+  ('lane-1-ingest', 'fac-canon-1', 'L1_INGEST', 'Ingest & Normalize', 3),
+  ('lane-2-build', 'fac-canon-1', 'L2_BUILD', 'Build & Transform', 2),
+  ('lane-3-verify', 'fac-canon-1', 'L3_VERIFY', 'Verify & Ship', 2),
+  ('lane-4-data', 'fac-exp-2', 'F4_DATA_SCHEMA', 'Data, Schemas & Storage', 2),
+  ('lane-5-integ', 'fac-exp-2', 'F5_INTEGRATION', 'APIs, Webhooks & Edge', 2),
+  ('lane-6-docs', 'fac-exp-2', 'F6_DOCS_RUNBOOKS', 'Docs, Evals & Synthesis', 2);
+
+INSERT OR IGNORE INTO workspaces (
+  workspace_id, category, name, oss_reference, default_lane_id, seed_manifest_json, status
+) VALUES
+  ('wks-orch-graph', 'Orchestration & Agent Runtimes', 'State Graph & Checkpoint Runtime',
+   'langgraph-state-machine-pattern', 'lane-2-build',
+   '{"zero_cost":true,"checkpoint_mode":"d1","max_steps":25}', 'seeded'),
+  ('wks-orch-queue', 'Orchestration & Agent Runtimes', 'Lease Queue & Retry Engine',
+   'worker-queue-lease-pattern', 'lane-2-build',
+   '{"zero_cost":true,"lease_seconds":90,"max_attempts":3}', 'seeded'),
+  ('wks-data-sql', 'Data, Schemas & Storage', 'Relational D1/SQLite Seed Store',
+   'sqlite-migrations-pattern', 'lane-4-data',
+   '{"zero_cost":true,"dialect":"sqlite","auto_seed":true}', 'seeded'),
+  ('wks-data-etl', 'Data, Schemas & Storage', 'Schema & Payload Normalizer',
+   'json-schema-etl-pattern', 'lane-4-data',
+   '{"zero_cost":true,"max_payload_bytes":65536,"strict_types":true}', 'seeded'),
+  ('wks-edge-router', 'APIs, Webhooks & Edge Workers', 'Edge Request & Webhook Router',
+   'edge-router-middleware-pattern', 'lane-5-integ',
+   '{"zero_cost":true,"auth_required":true,"timeout_ms":10000}', 'seeded'),
+  ('wks-edge-cron', 'APIs, Webhooks & Edge Workers', 'Scheduled Sweep & Dispatch Runner',
+   'cron-worker-sweep-pattern', 'lane-5-integ',
+   '{"zero_cost":true,"batch_cap":3,"cron_safe":true}', 'seeded'),
+  ('wks-ci-runner', 'Code, Repo & CI Automation', 'Zero-Cost CI Batch & Test Runner',
+   'github-actions-batch-pattern', 'lane-3-verify',
+   '{"zero_cost":true,"timeout_minutes":5,"card_required":false}', 'seeded'),
+  ('wks-repo-scaffolder', 'Code, Repo & CI Automation', 'Monorepo & Workspace Scaffolder',
+   'monorepo-workspace-pattern', 'lane-2-build',
+   '{"zero_cost":true,"atomic_writes":true,"dry_run_default":false}', 'seeded'),
+  ('wks-eval-harness', 'Observability, Evals & Guardrails', 'Output & Regression Assertion Harness',
+   'eval-assertion-harness-pattern', 'lane-3-verify',
+   '{"zero_cost":true,"require_artifact":true,"schema_check":true}', 'seeded'),
+  ('wks-guard-policy', 'Observability, Evals & Guardrails', 'Zero-Cost & Security Policy Gate',
+   'policy-allowlist-guard-pattern', 'lane-3-verify',
+   '{"zero_cost":true,"cost_usd_cap":0,"redact_secrets":true}', 'seeded'),
+  ('wks-doc-compiler', 'Knowledge, Docs & Content Synthesis', 'Runbook & Schema Doc Compiler',
+   'runbook-doc-generator-pattern', 'lane-6-docs',
+   '{"zero_cost":true,"format":"markdown","sync_on_change":true}', 'seeded'),
+  ('wks-brief-synthesizer', 'Knowledge, Docs & Content Synthesis', 'Multi-Agent Brief & Status Synthesizer',
+   'map-reduce-synthesis-pattern', 'lane-6-docs',
+   '{"zero_cost":true,"max_sources":20,"concise_output":true}', 'seeded');
+
+INSERT OR IGNORE INTO agent_roles (
+  role_id, call_sign, display_name, domain, primary_workspace_id, system_mandate, allowed_tools_json, max_retries
+) VALUES
+  ('role-lab-01', 'SSC-LAB-01', 'Vespera Lin', 'enterprise_lab', 'wks-eval-harness',
+   'Scope R&D hypotheses, design evaluation harnesses, and run prompt or execution regression checks.',
+   '["db.read","eval.run","artifact.write"]', 3),
+  ('role-lab-02', 'SSC-LAB-02', 'Kaelen Vance', 'enterprise_lab', 'wks-edge-router',
+   'Verify tool-schema contracts, fallback chains, and execution latency within free-tier bounds.',
+   '["db.read","route.test","artifact.write"]', 3),
+  ('role-lab-03', 'SSC-LAB-03', 'Nadia Okafor', 'enterprise_lab', 'wks-data-etl',
+   'Audit context compaction, state indexing, and retrieval or payload fidelity across runs.',
+   '["db.read","data.inspect","artifact.write"]', 3),
+  ('role-fac-01', 'SSC-FAC-01', 'Rory Mercer', 'factory_ops', 'wks-data-etl',
+   'Lane 1 Ingest & Normalize: parse raw specs, requests, and payloads into canonical task records.',
+   '["db.read","db.write","task.enqueue"]', 3),
+  ('role-fac-02', 'SSC-FAC-02', 'Tessa Kowalski', 'factory_ops', 'wks-orch-graph',
+   'Lane 2 Build & Transform: generate code modules, SQL migrations, workflows, and configurations.',
+   '["db.read","db.write","artifact.write"]', 3),
+  ('role-fac-03', 'SSC-FAC-03', 'Devon Alverez', 'factory_ops', 'wks-ci-runner',
+   'Lane 3 Verify & Ship: execute validation checks, schema assertions, and release-ready artifacts.',
+   '["db.read","db.write","eval.run","artifact.write"]', 2),
+  ('role-fac-04', 'SSC-FAC-04', 'Sora Takahashi', 'factory_ops', 'wks-data-sql',
+   'Factory 4 Data & Schema: design relational schemas, indexes, seed sets, and data transforms.',
+   '["db.read","db.write","schema.validate","artifact.write"]', 3),
+  ('role-fac-05', 'SSC-FAC-05', 'Maren Lindqvist', 'factory_ops', 'wks-edge-cron',
+   'Factory 5 Integration & Webhooks: wire edge routes, cron sweeps, and webhook/CI dispatches.',
+   '["db.read","db.write","webhook.dispatch","artifact.write"]', 3),
+  ('role-fac-06', 'SSC-FAC-06', 'Tariq Mansour', 'factory_ops', 'wks-doc-compiler',
+   'Factory 6 Docs & Runbooks: compile operator runbooks, schemas, and deployment checklists.',
+   '["db.read","artifact.write","doc.compile"]', 3),
+  ('role-wks-01', 'SSC-WKS-01', 'Cassian Thorne', 'workspace_exec', 'wks-orch-queue',
+   'Coordinate cross-workspace task dependencies and verify seeded workspace manifests.',
+   '["db.read","db.write","task.enqueue"]', 3),
+  ('role-wks-02', 'SSC-WKS-02', 'Mei-Ling Zhou', 'workspace_exec', 'wks-repo-scaffolder',
+   'Adapt complementary open-source patterns and scaffold modular workspace structures.',
+   '["db.read","db.write","artifact.write"]', 3),
+  ('role-wks-03', 'SSC-WKS-03', 'Gideon Brooks', 'workspace_exec', 'wks-edge-cron',
+   'Run workspace smoke tests, lease-health checks, and readiness verification.',
+   '["db.read","health.check","artifact.write"]', 2),
+  ('role-sec-01', 'SSC-SEC-01', 'Iris Castellano', 'qa_security', 'wks-guard-policy',
+   'Enforce least-privilege boundaries, secret redaction, and safe payload validation.',
+   '["db.read","policy.audit","artifact.write"]', 2),
+  ('role-sec-02', 'SSC-SEC-02', 'Henrik Solberg', 'qa_security', 'wks-guard-policy',
+   'Audit batch sizes, retry ceilings, and strict zero-cost, no-card, no-hardware compliance.',
+   '["db.read","quota.audit","artifact.write"]', 2),
+  ('role-ops-01', 'SSC-OPS-01', 'Zara Mensah', 'workspace_exec', 'wks-orch-queue',
+   'Monitor expired leases, retry queues, and scheduled worker cadence without manual intervention.',
+   '["db.read","db.write","lease.reclaim"]', 3),
+  ('role-syn-01', 'SSC-SYN-01', 'Lucian Park', 'enterprise_lab', 'wks-brief-synthesizer',
+   'Reconcile multi-agent outputs and produce concise consolidated execution summaries.',
+   '["db.read","artifact.write","brief.synthesize"]', 3);
+
+INSERT OR IGNORE INTO execution_tasks (
+  task_id, factory_id, lane_id, workspace_id, assigned_role_id, task_type, payload_json, status
+) VALUES
+  ('task-seed-001', 'fac-canon-1', 'lane-1-ingest', 'wks-data-sql', 'role-fac-01',
+   'validate_seed_state', '{"check":"tables_populated","target":"workspaces"}', 'queued'),
+  ('task-seed-002', 'fac-canon-1', 'lane-2-build', 'wks-orch-queue', 'role-fac-02',
+   'generate_worker_loop', '{"runtime":"edge_worker","batch_size":3}', 'queued'),
+  ('task-seed-003', 'fac-canon-1', 'lane-3-verify', 'wks-eval-harness', 'role-fac-03',
+   'audit_zero_cost_bounds', '{"card_required":false,"local_hardware_required":false}', 'queued');

@@ -1,0 +1,37 @@
+PRAGMA foreign_keys = ON;
+
+INSERT OR IGNORE INTO execution_tasks (
+  task_id, factory_id, lane_id, workspace_id, assigned_role_id, task_type, payload_json, status
+) VALUES
+  ('task-roster-01', 'fac-lab-3', 'lane-3-verify', 'wks-eval-harness', 'role-lab-01',
+   'run_eval_regression', '{"role":"SSC-LAB-01","suite":"baseline_assertions","zero_cost":true}', 'queued'),
+  ('task-roster-02', 'fac-lab-3', 'lane-5-integ', 'wks-edge-router', 'role-lab-02',
+   'verify_route_contract', '{"role":"SSC-LAB-02","route":"/health","max_latency_ms":2000}', 'queued'),
+  ('task-roster-03', 'fac-lab-3', 'lane-4-data', 'wks-data-etl', 'role-lab-03',
+   'audit_payload_fidelity', '{"role":"SSC-LAB-03","sample_limit":25,"max_payload_bytes":65536}', 'queued'),
+  ('task-roster-04', 'fac-canon-1', 'lane-1-ingest', 'wks-data-etl', 'role-fac-01',
+   'ingest_normalize_spec', '{"role":"SSC-FAC-01","lane":"L1_INGEST","source":"roster_wave"}', 'queued'),
+  ('task-roster-05', 'fac-canon-1', 'lane-2-build', 'wks-orch-graph', 'role-fac-02',
+   'build_graph_checkpoint', '{"role":"SSC-FAC-02","lane":"L2_BUILD","max_steps":25}', 'queued'),
+  ('task-roster-06', 'fac-canon-1', 'lane-3-verify', 'wks-ci-runner', 'role-fac-03',
+   'verify_batch_bounds', '{"role":"SSC-FAC-03","lane":"L3_VERIFY","max_batch_size":3}', 'queued'),
+  ('task-roster-07', 'fac-exp-2', 'lane-4-data', 'wks-data-sql', 'role-fac-04',
+   'validate_sqlite_schema', '{"role":"SSC-FAC-04","lane":"F4_DATA_SCHEMA","dialect":"sqlite"}', 'queued'),
+  ('task-roster-08', 'fac-exp-2', 'lane-5-integ', 'wks-edge-cron', 'role-fac-05',
+   'verify_cron_sweep_config', '{"role":"SSC-FAC-05","lane":"F5_INTEGRATION","batch_cap":3}', 'queued'),
+  ('task-roster-09', 'fac-exp-2', 'lane-6-docs', 'wks-doc-compiler', 'role-fac-06',
+   'compile_operator_runbook', '{"role":"SSC-FAC-06","lane":"F6_DOCS_RUNBOOKS","format":"markdown"}', 'queued'),
+  ('task-roster-10', 'fac-canon-1', 'lane-2-build', 'wks-orch-queue', 'role-wks-01',
+   'verify_workspace_manifests', '{"role":"SSC-WKS-01","expected_workspaces":12}', 'queued'),
+  ('task-roster-11', 'fac-exp-2', 'lane-2-build', 'wks-repo-scaffolder', 'role-wks-02',
+   'check_workspace_layout', '{"role":"SSC-WKS-02","atomic_writes":true}', 'queued'),
+  ('task-roster-12', 'fac-exp-2', 'lane-5-integ', 'wks-edge-cron', 'role-wks-03',
+   'run_lease_health_check', '{"role":"SSC-WKS-03","lease_seconds":90}', 'queued'),
+  ('task-roster-13', 'fac-canon-1', 'lane-2-build', 'wks-orch-queue', 'role-ops-01',
+   'sweep_expired_leases', '{"role":"SSC-OPS-01","auto_reclaim":true}', 'queued'),
+  ('task-roster-14', 'fac-canon-1', 'lane-3-verify', 'wks-guard-policy', 'role-sec-01',
+   'audit_secret_redaction', '{"role":"SSC-SEC-01","least_privilege":true}', 'queued'),
+  ('task-roster-15', 'fac-canon-1', 'lane-3-verify', 'wks-guard-policy', 'role-sec-02',
+   'audit_zero_cost_guardrails', '{"role":"SSC-SEC-02","cost_usd_cap":0,"card_required":false}', 'queued'),
+  ('task-roster-16', 'fac-lab-3', 'lane-6-docs', 'wks-brief-synthesizer', 'role-syn-01',
+   'synthesize_roster_brief', '{"role":"SSC-SYN-01","max_sources":20,"concise_output":true}', 'queued');

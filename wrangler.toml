@@ -1,0 +1,17 @@
+name = "ssc-execution-worker"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+WORKER_ID = "ssc-edge-01"
+MAX_BATCH_SIZE = "3"
+LEASE_SECONDS = "90"
+MAX_ATTEMPTS = "3"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ssc_execution_db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
